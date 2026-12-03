@@ -40,32 +40,12 @@ from .const import (
     ENDPOINT_LOAD_RUNTIME,
     ENDPOINT_SICC,
     EVENT_ERROR_LOGGED,
-    NOT_CONNECTED_SENTINEL,
     OR_ERROR_LOG,
 )
 from .errors import decode_error_entry, is_empty_slot
+from .helpers import pressure_tenths_psi, temp_c
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _temp_c(raw: Any) -> float | None:
-    """or=7 stores temperatures in quarter-°C, same as the rest of the V-10."""
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        return None
-    if v == NOT_CONNECTED_SENTINEL:
-        return None
-    return v / 4
-
-
-def _pressure_psi(raw: Any) -> float | None:
-    """or=7 reports pressures as integer tenths of psi (per error.js)."""
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        return None
-    return v / 10
 
 
 def _entry_key(entry: dict[str, Any]) -> tuple:
@@ -319,10 +299,10 @@ class IBCErrorLogCoordinator(IBCEndpointCoordinator):
             "sim_status": entry.get("SIM_Status"),
             "fan_rpm": entry.get("FanRPM"),
             "flame_sense": entry.get("FlameSense"),
-            "inlet_temp_c": _temp_c(entry.get("InletTemp")),
-            "outlet_temp_c": _temp_c(entry.get("OutletTemp")),
-            "board_temp_c": _temp_c(entry.get("BoardTemp")),
-            "inlet_pressure_psi": _pressure_psi(entry.get("InletPressure")),
+            "inlet_temp_c": temp_c(entry.get("InletTemp")),
+            "outlet_temp_c": temp_c(entry.get("OutletTemp")),
+            "board_temp_c": temp_c(entry.get("BoardTemp")),
+            "inlet_pressure_psi": pressure_tenths_psi(entry.get("InletPressure")),
         }
         _LOGGER.info(
             "IBC boiler logged a new error: %s @ %s",

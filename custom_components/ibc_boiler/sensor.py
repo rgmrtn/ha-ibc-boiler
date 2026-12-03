@@ -42,7 +42,6 @@ from .const import (
     ENDPOINT_SICC,
     LOAD_TYPE_NAMES,
     LoadType,
-    NOT_CONNECTED_SENTINEL,
     SUPPORTED_LOAD_CONFIG_TYPES,
 )
 from .coordinator import (
@@ -57,48 +56,18 @@ from .devices import (
     load_device_info,
     load_entity_unique_id,
 )
-
-
-def _as_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _as_int(value: Any) -> int | None:
-    f = _as_float(value)
-    return None if f is None else int(f)
-
-
-def _temp(value: Any) -> float | None:
-    """Convert a V-10 temperature field to °C.
-
-    All temperatures in the V-10 JSON are stored as **quarter-degrees Celsius**
-    (per the boiler's own web UI source: "All temperatures to and from the
-    boiler are in °C * 4 (eg. 80 = 20°C)"). HA receives °C and converts to the
-    user's display unit; do not attempt °F conversion here.
-
-    The V-10 reports -32766 in any field whose probe is unwired; we drop it.
-    """
-    f = _as_float(value)
-    if f is None or f == NOT_CONNECTED_SENTINEL:
-        return None
-    return f / 4
+from .helpers import (
+    as_float as _as_float,
+    as_int as _as_int,
+    pressure_tenths_psi as _pressure_tenths_psi,
+    str_or_none as _str_or_none,
+    temp_c as _temp,
+)
 
 
 def _pressure(value: Any) -> float | None:
     """Return psi as float. The V-10 reports psi directly (e.g. 16.6)."""
     return _as_float(value)
-
-
-def _str_or_none(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
 
 
 def _fault_text(value: Any) -> str | None:
@@ -301,6 +270,7 @@ SENSOR_DESCRIPTIONS: tuple[IBCSensorEntityDescription, ...] = (
         key="power_on_hours",
         translation_key="power_on_hours",
         endpoint=ENDPOINT_LIFETIME,
+        device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfTime.HOURS,
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -310,6 +280,7 @@ SENSOR_DESCRIPTIONS: tuple[IBCSensorEntityDescription, ...] = (
         key="burner_on_hours",
         translation_key="burner_on_hours",
         endpoint=ENDPOINT_LIFETIME,
+        device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfTime.HOURS,
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -387,18 +358,8 @@ SENSOR_DESCRIPTIONS: tuple[IBCSensorEntityDescription, ...] = (
 
 @dataclass(frozen=True, kw_only=True)
 class IBCLoadSensorDescription(SensorEntityDescription):
-    """Per-load sensor description.
+    """Per-load sensor description."""
 
-    `source` selects the data feed:
-      - "runtime" → reads `coordinator.data[load_no]` from the
-        IBCLoadRuntimeCoordinator (or=32). Updates every tick.
-      - "lifetime_load_x_on_time" → reads `LoadXOnTime` from the lifetime
-        coordinator (or=6). Updates on the lifetime cadence.
-      - "config" → static, reads `runtime.load_configs[load_no]` (or=16,
-        fetched once at setup).
-    """
-
-    source: str
     value_fn: Callable[[dict[str, Any]], StateType]
 
 
@@ -406,7 +367,6 @@ LOAD_RUNTIME_DESCRIPTIONS: tuple[IBCLoadSensorDescription, ...] = (
     IBCLoadSensorDescription(
         key="load_supply_temp",
         translation_key="load_supply_temp",
-        source="runtime",
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -415,7 +375,6 @@ LOAD_RUNTIME_DESCRIPTIONS: tuple[IBCLoadSensorDescription, ...] = (
     IBCLoadSensorDescription(
         key="load_return_temp",
         translation_key="load_return_temp",
-        source="runtime",
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -424,7 +383,6 @@ LOAD_RUNTIME_DESCRIPTIONS: tuple[IBCLoadSensorDescription, ...] = (
     IBCLoadSensorDescription(
         key="load_heat_output",
         translation_key="load_heat_output",
-        source="runtime",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="MBH",
         value_fn=lambda d: _as_float(d.get("HeatOut")),
@@ -432,7 +390,6 @@ LOAD_RUNTIME_DESCRIPTIONS: tuple[IBCLoadSensorDescription, ...] = (
     IBCLoadSensorDescription(
         key="load_cycles",
         translation_key="load_cycles",
-        source="runtime",
         state_class=SensorStateClass.TOTAL_INCREASING,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _as_int(d.get("Cycles")),
@@ -440,14 +397,12 @@ LOAD_RUNTIME_DESCRIPTIONS: tuple[IBCLoadSensorDescription, ...] = (
     IBCLoadSensorDescription(
         key="load_priority",
         translation_key="load_priority",
-        source="runtime",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _as_int(d.get("Priority")),
     ),
     IBCLoadSensorDescription(
         key="load_type",
         translation_key="load_type",
-        source="runtime",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _load_type_text(d.get("Type")),
     ),
@@ -463,7 +418,7 @@ def _load_on_time_description(load_no: int) -> IBCLoadSensorDescription:
     return IBCLoadSensorDescription(
         key="load_on_time",
         translation_key="load_on_time",
-        source="lifetime_load_on_time",
+        device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfTime.HOURS,
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -478,9 +433,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_supply_setpoint",
             translation_key="load_supply_setpoint",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("SupplySetPoint")),
@@ -488,9 +441,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_max_supply",
             translation_key="load_max_supply",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("MaxSupplyT")),
@@ -498,9 +449,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_tank_target",
             translation_key="load_tank_target",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("TankT")),
@@ -510,9 +459,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_output_target",
             translation_key="load_output_target",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("OutputTarget")),
@@ -520,9 +467,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_max_supply",
             translation_key="load_max_supply",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("MaxSupplyT")),
@@ -530,9 +475,7 @@ LOAD_CONFIG_DESCRIPTIONS_BY_TYPE: dict[int, tuple[IBCLoadSensorDescription, ...]
         IBCLoadSensorDescription(
             key="load_min_supply",
             translation_key="load_min_supply",
-            source="config",
             device_class=SensorDeviceClass.TEMPERATURE,
-            state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTemperature.CELSIUS,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=lambda d: _temp(d.get("MinSupplyT")),
@@ -705,9 +648,8 @@ class IBCLoadConfigSensor(SensorEntity):
     """Static per-load config sensor backed by or=16, captured once at setup.
 
     or=16 is fetched at setup (and on integration reload); it is not part of
-    a coordinator, so the entity is not a CoordinatorEntity. The value is
-    read each time HA polls — which simply re-applies value_fn to the same
-    captured payload.
+    a coordinator and does not poll (`_attr_should_poll = False`), so HA reads
+    the static `native_value` when the entity is added.
     """
 
     _attr_has_entity_name = True
@@ -795,9 +737,5 @@ class IBCLastErrorSensor(CoordinatorEntity[IBCErrorLogCoordinator], SensorEntity
             "board_temp_c": _temp(entry.get("BoardTemp")),
             # or=7 reports pressure as integer tenths of psi (unlike or=19
             # which is already decimal psi). See docs/protocol.md.
-            "inlet_pressure_psi": (
-                _as_float(entry.get("InletPressure")) / 10
-                if entry.get("InletPressure") is not None
-                else None
-            ),
+            "inlet_pressure_psi": _pressure_tenths_psi(entry.get("InletPressure")),
         }

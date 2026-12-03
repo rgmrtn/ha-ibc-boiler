@@ -43,15 +43,7 @@ from .devices import (
     load_device_info,
     load_entity_unique_id,
 )
-
-
-def _as_int(value: Any) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+from .helpers import as_int as _as_int
 
 
 # ---------------------------------------------------------------------------

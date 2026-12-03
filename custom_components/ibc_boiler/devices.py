@@ -22,13 +22,17 @@ from .const import (
     MANUFACTURER,
 )
 from .coordinator import IBCConfigEntry, IBCRuntimeData
+from .helpers import str_or_none
+
+_DEFAULT_SITE_NAME = "ibc-boiler"
 
 
-def _str_or_none(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+def _effective_site_name(network: dict[str, Any], fallback: str) -> str:
+    """Return the boiler's configured site_name unless it is empty or the factory default."""
+    site_name = str_or_none(network.get("site_name"))
+    if site_name and site_name.lower() != _DEFAULT_SITE_NAME:
+        return site_name
+    return fallback
 
 
 def boiler_unique_id(entry: IBCConfigEntry) -> str:
@@ -41,17 +45,16 @@ def boiler_device_info(entry: IBCConfigEntry, runtime: IBCRuntimeData) -> Device
     info = runtime.info or {}
     network = runtime.network or {}
 
-    model = _str_or_none(info.get("model")) or DEFAULT_MODEL
+    model = str_or_none(info.get("model")) or DEFAULT_MODEL
     sw_version_parts = [
-        _str_or_none(info.get("fwversion")),
-        _str_or_none(info.get("fwdate")),
+        str_or_none(info.get("fwversion")),
+        str_or_none(info.get("fwdate")),
     ]
     sw_version = " ".join(p for p in sw_version_parts if p) or None
-    mac_raw = _str_or_none(network.get("mac"))
+    mac_raw = str_or_none(network.get("mac"))
     mac = format_mac(mac_raw) if mac_raw else None
-    site_name = _str_or_none(network.get("site_name"))
 
-    name = site_name or entry.title
+    name = _effective_site_name(network, entry.title)
 
     device = DeviceInfo(
         identifiers={(DOMAIN, boiler_unique_id(entry))},
@@ -80,7 +83,7 @@ def load_device_info(
     """
     parent = boiler_unique_id(entry)
     network = runtime.network or {}
-    site_name = _str_or_none(network.get("site_name")) or entry.title
+    site_name = _effective_site_name(network, entry.title)
     friendly = LOAD_TYPE_NAMES.get(load_type, f"Type {load_type}")
 
     return DeviceInfo(

@@ -7,8 +7,9 @@ import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceEntry
 
-from .api import IBCApiClient, IBCConnectionError, IBCResponseError
+from .api import IBCApiClient, IBCApiError
 from .const import (
     CONF_ERROR_LOG_SCAN_INTERVAL,
     CONF_HOST,
@@ -22,6 +23,7 @@ from .const import (
     DEFAULT_LIVE_SCAN_INTERVAL,
     DEFAULT_LOAD_RUNTIME_SCAN_INTERVAL,
     DEFAULT_SICC_SCAN_INTERVAL,
+    DOMAIN,
     ENDPOINT_ERROR_LOG,
     ENDPOINT_LIFETIME,
     ENDPOINT_LIVE,
@@ -41,6 +43,7 @@ from .coordinator import (
     IBCRuntimeData,
     IBCSiccCoordinator,
 )
+from .devices import boiler_unique_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,7 +128,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:
             continue
         try:
             load_configs[load_no] = await client.async_get_load_config(load_no)
-        except (IBCConnectionError, IBCResponseError) as err:
+        except IBCApiError as err:
             _LOGGER.warning(
                 "Load %d config (or=16) fetch failed: %s — per-type config "
                 "sensors will be missing",
@@ -134,10 +137,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:
             )
 
     live = IBCLiveCoordinator(hass, entry, client)
-    error_log = IBCErrorLogCoordinator(hass, entry, client)
-    lifetime = IBCLifetimeCoordinator(hass, entry, client)
-    sicc = IBCSiccCoordinator(hass, entry, client)
-    load_runtime = IBCLoadRuntimeCoordinator(hass, entry, client, enabled_loads)
+    error_log = IBCErrorLogCoordinator(hass, entry, client, live_coordinator=live)
+    lifetime = IBCLifetimeCoordinator(hass, entry, client, live_coordinator=live)
+    sicc = IBCSiccCoordinator(hass, entry, client, live_coordinator=live)
+    load_runtime = IBCLoadRuntimeCoordinator(
+        hass, entry, client, enabled_loads, live_coordinator=live
+    )
 
     coordinators: dict[str, Any] = {
         ENDPOINT_LIVE: live,
@@ -176,6 +181,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # Kick off immediate background refreshes for the non-blocking coordinators
+    # so entities populate right away at startup instead of waiting for their
+    # first full scan_interval (up to 5+ min for lifetime counters).
+    initial_bg = [error_log, lifetime, sicc]
+    if enabled_loads:
+        initial_bg.append(load_runtime)
+    for coord in initial_bg:
+        hass.async_create_background_task(
+            coord.async_refresh(),
+            name=f"{DOMAIN}_{entry.entry_id}_initial_{coord.endpoint_id}",
+        )
+
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     return True
@@ -184,6 +201,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:
     """Unload an IBC Boiler config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant,
+    entry: IBCConfigEntry,
+    device_entry: DeviceEntry,
+) -> bool:
+    """Allow removing stale per-load devices that are no longer enabled."""
+    parent = boiler_unique_id(entry)
+    active_identifiers: set[tuple[str, str]] = {(DOMAIN, parent)}
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is not None:
+        for load_no, _load_type in runtime.enabled_loads:
+            active_identifiers.add((DOMAIN, f"{parent}_load_{load_no}"))
+    return not bool(device_entry.identifiers & active_identifiers)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: IBCConfigEntry) -> bool:

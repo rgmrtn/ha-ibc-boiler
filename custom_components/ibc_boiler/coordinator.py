@@ -21,7 +21,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import IBCApiClient, IBCConnectionError, IBCResponseError
+from .api import IBCApiClient, IBCApiError, IBCConnectionError, IBCResponseError
 from .const import (
     CONF_ERROR_LOG_SCAN_INTERVAL,
     CONF_LIFETIME_SCAN_INTERVAL,
@@ -99,40 +99,42 @@ class IBCEndpointCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(
         self,
         hass: HomeAssistant,
+        entry: ConfigEntry,
         client: IBCApiClient,
         *,
         endpoint_id: str,
         fetch_fn: FetchFn,
         scan_interval: int,
+        live_coordinator: IBCLiveCoordinator | None = None,
     ) -> None:
         super().__init__(
             hass,
             _LOGGER,
             name=f"{DOMAIN} {client.host} {endpoint_id}",
+            config_entry=entry,
             update_interval=timedelta(seconds=scan_interval),
         )
         self._client = client
         self._fetch_fn = fetch_fn
+        self._live_coordinator = live_coordinator
         self.endpoint_id = endpoint_id
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             return await self._fetch_fn()
-        except IBCConnectionError as err:
-            if self.fail_loud:
-                raise UpdateFailed(f"Cannot reach boiler: {err}") from err
-            _LOGGER.debug(
-                "%s fetch failed (connection): %s — keeping last payload",
-                self.endpoint_id,
-                err,
+        except IBCApiError as err:
+            boiler_offline = (
+                self._live_coordinator is not None
+                and not self._live_coordinator.last_update_success
             )
-            return self.data or {}
-        except IBCResponseError as err:
-            if self.fail_loud:
+            if self.fail_loud or boiler_offline:
+                if isinstance(err, IBCConnectionError):
+                    raise UpdateFailed(f"Cannot reach boiler: {err}") from err
                 raise UpdateFailed(f"Bad response from boiler: {err}") from err
             _LOGGER.debug(
-                "%s fetch failed (response): %s — keeping last payload",
+                "%s fetch failed (%s): %s — keeping last payload",
                 self.endpoint_id,
+                err.__class__.__name__,
                 err,
             )
             return self.data or {}
@@ -154,6 +156,7 @@ class IBCLiveCoordinator(IBCEndpointCoordinator):
         )
         super().__init__(
             hass,
+            entry,
             client,
             endpoint_id=ENDPOINT_LIVE,
             fetch_fn=client.async_get_live,
@@ -169,6 +172,8 @@ class IBCLifetimeCoordinator(IBCEndpointCoordinator):
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: IBCApiClient,
+        *,
+        live_coordinator: IBCLiveCoordinator | None = None,
     ) -> None:
         scan_interval = int(
             entry.options.get(
@@ -177,10 +182,12 @@ class IBCLifetimeCoordinator(IBCEndpointCoordinator):
         )
         super().__init__(
             hass,
+            entry,
             client,
             endpoint_id=ENDPOINT_LIFETIME,
             fetch_fn=client.async_get_lifetime,
             scan_interval=scan_interval,
+            live_coordinator=live_coordinator,
         )
 
 
@@ -192,16 +199,20 @@ class IBCSiccCoordinator(IBCEndpointCoordinator):
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: IBCApiClient,
+        *,
+        live_coordinator: IBCLiveCoordinator | None = None,
     ) -> None:
         scan_interval = int(
             entry.options.get(CONF_SICC_SCAN_INTERVAL, DEFAULT_SICC_SCAN_INTERVAL)
         )
         super().__init__(
             hass,
+            entry,
             client,
             endpoint_id=ENDPOINT_SICC,
             fetch_fn=client.async_get_sicc,
             scan_interval=scan_interval,
+            live_coordinator=live_coordinator,
         )
 
 
@@ -219,6 +230,8 @@ class IBCErrorLogCoordinator(IBCEndpointCoordinator):
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: IBCApiClient,
+        *,
+        live_coordinator: IBCLiveCoordinator | None = None,
     ) -> None:
         scan_interval = int(
             entry.options.get(
@@ -227,10 +240,12 @@ class IBCErrorLogCoordinator(IBCEndpointCoordinator):
         )
         super().__init__(
             hass,
+            entry,
             client,
             endpoint_id=ENDPOINT_ERROR_LOG,
             fetch_fn=self._fetch_log_entry,
             scan_interval=scan_interval,
+            live_coordinator=live_coordinator,
         )
         self._entry = entry
 
@@ -264,6 +279,9 @@ class IBCErrorLogCoordinator(IBCEndpointCoordinator):
 
     def _process_log_entry(self, entry: dict[str, Any]) -> None:
         if is_empty_slot(entry):
+            self.last_error_entry = None
+            self.last_error_message = None
+            self._last_error_key = None
             self._baseline_set = True
             return
 
@@ -330,6 +348,8 @@ class IBCLoadRuntimeCoordinator(DataUpdateCoordinator[dict[int, dict[str, Any]]]
         entry: ConfigEntry,
         client: IBCApiClient,
         enabled_loads: list[tuple[int, int]],
+        *,
+        live_coordinator: IBCLiveCoordinator | None = None,
     ) -> None:
         scan_interval = int(
             entry.options.get(
@@ -341,11 +361,13 @@ class IBCLoadRuntimeCoordinator(DataUpdateCoordinator[dict[int, dict[str, Any]]]
             hass,
             _LOGGER,
             name=f"{DOMAIN} {client.host} {ENDPOINT_LOAD_RUNTIME}",
+            config_entry=entry,
             update_interval=timedelta(seconds=scan_interval),
         )
         self._client = client
         # List of (load_no, load_type) — load_type from or=13 LoadXType.
         self._enabled_loads = list(enabled_loads)
+        self._live_coordinator = live_coordinator
         self.endpoint_id = ENDPOINT_LOAD_RUNTIME
 
     @property
@@ -355,10 +377,14 @@ class IBCLoadRuntimeCoordinator(DataUpdateCoordinator[dict[int, dict[str, Any]]]
     async def _async_update_data(self) -> dict[int, dict[str, Any]]:
         previous = self.data or {}
         result: dict[int, dict[str, Any]] = {}
+        failures = 0
+        last_err: IBCApiError | None = None
         for load_no, _load_type in self._enabled_loads:
             try:
                 result[load_no] = await self._client.async_get_load_runtime(load_no)
-            except (IBCConnectionError, IBCResponseError) as err:
+            except IBCApiError as err:
+                failures += 1
+                last_err = err
                 _LOGGER.debug(
                     "or=32 load %d fetch failed: %s — keeping last payload",
                     load_no,
@@ -366,6 +392,13 @@ class IBCLoadRuntimeCoordinator(DataUpdateCoordinator[dict[int, dict[str, Any]]]
                 )
                 if load_no in previous:
                     result[load_no] = previous[load_no]
+        if (
+            self._enabled_loads
+            and failures == len(self._enabled_loads)
+            and self._live_coordinator is not None
+            and not self._live_coordinator.last_update_success
+        ):
+            raise UpdateFailed(f"Boiler offline during or=32 poll: {last_err}") from last_err
         return result
 
 

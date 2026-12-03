@@ -160,7 +160,12 @@ def decode_error_entry(
     maj_err = _as_int(entry.get("MajErr"))
     sys_err = _as_int(entry.get("SysErr"))
     cbi_err = _as_int(entry.get("CombiErr"))
-    sim_status = abs(_as_int(entry.get("SIM_Status")))
+    # The CGI serialises SIM_Status as a signed int32, so bits 29..31 (Burner
+    # On Call / Gas Valve Open / Flame Detected) arrive as a negative number.
+    # error.js tests the raw value with JS `&` (int32 semantics); its
+    # `Math.abs()` copy is only used for console logging. Reinterpret as
+    # unsigned 32-bit rather than taking abs(), which scrambles the bits.
+    sim_status = _as_int(entry.get("SIM_Status")) & 0xFFFFFFFF
 
     is_sim = _is_sim_model(model)
     is_large = _is_large_model(model)
@@ -212,12 +217,10 @@ def decode_error_entry(
                     text = _CBI_TEXT[3]
                 else:
                     text = _CBI_TEXT[0]
-            elif is_large and mask == 0x04:
+            elif is_large and mask == 0x10:
                 text = "High/Low Gas Pressure"
             elif is_sim and mask == 0x20:
                 text = "Vent High Pressure"
-            elif is_sim and mask == 0x04:
-                text = "Temperature Probe Error"
             elif i < len(_HARD_ERR_TEXT):
                 text = _HARD_ERR_TEXT[i]
             if text:

@@ -151,7 +151,13 @@ boiler's own UI converts to readable text via `getErrorString()` in
   text with one of `CBIERRLIST`.
 - `SIM_Status` — additional 32-bit SIM-module status flags decoded via
   `SIMSTATUSBITDISPLAYMASK` / `SIMSTATUSLIST`, only relevant on G3/SIM
-  models.
+  models. The CGI serialises it as a **signed** int32, so a firing burner
+  (bits 29..31 = Burner On Call / Gas Valve Open / Flame Detected) shows up
+  negative, e.g. `-285212672` = `0xEF000000`. Decode with `value & 0xFFFFFFFF`,
+  not `abs()`: `error.js` passes the raw value to `getErrorString()` and only
+  uses its `Math.abs()` copy for console logging. Bits 24..27 (`0x0F000000`)
+  are set on most entries but aren't in the UI's mask table, so they're never
+  displayed. The same encoding applies to or=44 `SIP_Status`.
 
 Model identification (for the combi / G3 / large-boiler overrides) uses
 the `model` string and `model_num` from `object_request: 11`. Combi

@@ -1,6 +1,6 @@
 {
   "name": "IBC Boiler",
   "render_readme": true,
-  "homeassistant": "2024.10.0",
+  "homeassistant": "2024.12.0",
   "country": ["CA", "US"]
 }

@@ -29,7 +29,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _HEADERS = {
     "Accept": "application/json",
-    "User-Agent": "HomeAssistant-IBCBoiler/0.1",
+    "User-Agent": "HomeAssistant-IBCBoiler/0.5",
 }
 
 _SCHEME_RX = re.compile(r"^https?://", re.IGNORECASE)

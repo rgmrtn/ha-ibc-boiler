@@ -13,7 +13,7 @@ PLATFORMS: Final[list[Platform]] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 CONF_HOST: Final = "host"
 
 # Per-endpoint scan intervals (v0.4+). One coordinator per endpoint, polled
-# independently — see plan-v0.4.md / plan-v0.5.md.
+# independently.
 CONF_LIVE_SCAN_INTERVAL: Final = "live_scan_interval"
 CONF_ERROR_LOG_SCAN_INTERVAL: Final = "error_log_scan_interval"
 CONF_LIFETIME_SCAN_INTERVAL: Final = "lifetime_scan_interval"

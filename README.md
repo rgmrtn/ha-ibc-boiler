@@ -2,7 +2,7 @@
 
 Home Assistant custom integration for IBC Technologies condensing boilers built on the **V-10 control platform** - including the CX, SL, HC, DC, and VFC series. Developed and tested against the **IBC CX 199** (`ICGFSW1-0199`), but the V-10 controller is the same runtime across the lineup, so any model that exposes the local `bc2-cgi` JSON endpoint should work. The boiler model and firmware version are read from the boiler's response so the device card reports what you actually have.
 
-**v0.1 is read-only.** It polls the boiler over HTTP and surfaces temperatures, outlet pressure, power output, and status as Home Assistant sensors. No setpoints, no control, no climate entity yet.
+**This integration is read-only.** It polls the boiler over HTTP and surfaces temperatures, pressures, power output, lifetime counters, flame/SICC diagnostics, error-log events, and per-load runtime/status as Home Assistant sensors and binary sensors. No setpoints, no control, no climate entity yet.
 
 ## What it talks to
 

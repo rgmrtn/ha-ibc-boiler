@@ -18,6 +18,7 @@ from homeassistant.helpers.device_registry import format_mac
 
 from .api import (
     IBCApiClient,
+    IBCApiError,
     IBCAuthError,
     IBCConnectionError,
     IBCResponseError,
@@ -72,7 +73,7 @@ async def _resolve_unique_id(client: IBCApiClient, host: str) -> tuple[str, str]
     title = f"IBC Boiler ({host})"
     try:
         network = await client.async_get_network()
-    except (IBCConnectionError, IBCResponseError):
+    except IBCApiError:
         return host.lower(), title
 
     mac = network.get("mac")
@@ -102,37 +103,45 @@ class IBCConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             host = normalize_host(str(user_input[CONF_HOST]))
-
-            client = IBCApiClient(self.hass, host)
-            try:
-                await client.async_test_connection()
-            except IBCConnectionError:
+            if not host:
                 errors["base"] = "cannot_connect"
-            except IBCAuthError:
-                errors["base"] = "invalid_auth"
-            except IBCResponseError:
-                errors["base"] = "invalid_response"
-            except Exception:  # surface unknowns to the user, log full trace
-                _LOGGER.exception("Unexpected error during IBC boiler test connection")
-                errors["base"] = "unknown"
             else:
-                unique_id, title = await _resolve_unique_id(client, host)
-                await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                client = IBCApiClient(self.hass, host)
+                try:
+                    await client.async_test_connection()
+                except IBCConnectionError:
+                    errors["base"] = "cannot_connect"
+                except IBCAuthError:
+                    errors["base"] = "invalid_auth"
+                except IBCResponseError:
+                    errors["base"] = "invalid_response"
+                except Exception:  # surface unknowns to the user, log full trace
+                    _LOGGER.exception(
+                        "Unexpected error during IBC boiler test connection"
+                    )
+                    errors["base"] = "unknown"
+                else:
+                    unique_id, title = await _resolve_unique_id(client, host)
+                    await self.async_set_unique_id(unique_id)
+                    self._abort_if_unique_id_configured(updates={CONF_HOST: host})
 
-                return self.async_create_entry(
-                    title=title,
-                    data={CONF_HOST: host},
-                    options={
-                        CONF_LIVE_SCAN_INTERVAL: DEFAULT_LIVE_SCAN_INTERVAL,
-                        CONF_ERROR_LOG_SCAN_INTERVAL: DEFAULT_ERROR_LOG_SCAN_INTERVAL,
-                        CONF_LIFETIME_SCAN_INTERVAL: DEFAULT_LIFETIME_SCAN_INTERVAL,
-                        CONF_SICC_SCAN_INTERVAL: DEFAULT_SICC_SCAN_INTERVAL,
-                        CONF_LOAD_RUNTIME_SCAN_INTERVAL: (
-                            DEFAULT_LOAD_RUNTIME_SCAN_INTERVAL
-                        ),
-                    },
-                )
+                    return self.async_create_entry(
+                        title=title,
+                        data={CONF_HOST: host},
+                        options={
+                            CONF_LIVE_SCAN_INTERVAL: DEFAULT_LIVE_SCAN_INTERVAL,
+                            CONF_ERROR_LOG_SCAN_INTERVAL: (
+                                DEFAULT_ERROR_LOG_SCAN_INTERVAL
+                            ),
+                            CONF_LIFETIME_SCAN_INTERVAL: (
+                                DEFAULT_LIFETIME_SCAN_INTERVAL
+                            ),
+                            CONF_SICC_SCAN_INTERVAL: DEFAULT_SICC_SCAN_INTERVAL,
+                            CONF_LOAD_RUNTIME_SCAN_INTERVAL: (
+                                DEFAULT_LOAD_RUNTIME_SCAN_INTERVAL
+                            ),
+                        },
+                    )
 
         return self.async_show_form(
             step_id="user",

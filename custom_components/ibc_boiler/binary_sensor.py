@@ -68,12 +68,30 @@ _PUMP_BIT_SHIFT = 8
 _CALLING_BIT_SHIFT = 16
 _SERVICING_BIT_SHIFT = 0
 
+_REMOTE_MODE_SENTINEL = 0xFFFF
+# Bits 21..31: excludes per-load Calling bits 16..20 (0x001F0000) so normal
+# heat calls don't false-trigger summer_off, while still matching byte-2
+# upper bits (0x00E00000) and byte-3 (0xFF000000).
+_SUMMER_OFF_MASK = 0xFFE00000
+
+
+def _is_remote_value(servicing: int) -> bool:
+    return servicing == _REMOTE_MODE_SENTINEL
+
+
+def _is_summer_off_value(servicing: int) -> bool:
+    return not _is_remote_value(servicing) and bool(servicing & _SUMMER_OFF_MASK)
+
 
 def _bit_fn(shift: int) -> Callable[[dict[str, Any], int], bool | None]:
     def _read(data: dict[str, Any], load_no: int) -> bool | None:
         servicing = _as_int(data.get("Servicing"))
         if servicing is None:
             return None
+        # Remote (0xFFFF) and Summer Off are whole-field modes; index.js skips
+        # the per-load bit loop when either is active.
+        if _is_remote_value(servicing) or _is_summer_off_value(servicing):
+            return False
         return bool(servicing & (1 << (load_no - 1 + shift)))
 
     return _read
@@ -129,17 +147,14 @@ def _summer_off(d: dict[str, Any]) -> bool | None:
     servicing = _as_int(d.get("Servicing"))
     if servicing is None:
         return None
-    # Servicing & 0xFF0000 — any bit 16..23. Overlaps per-load Calling bits
-    # 16..20; the UI shows "Summer Off" in preference to per-load Calling
-    # when both apply (firmware ≥ 2.01 quirk). See docs/protocol.md.
-    return bool(servicing & 0xFF0000)
+    return _is_summer_off_value(servicing)
 
 
 def _remote_mode(d: dict[str, Any]) -> bool | None:
     servicing = _as_int(d.get("Servicing"))
     if servicing is None:
         return None
-    return servicing == 0xFFFF
+    return _is_remote_value(servicing)
 
 
 def _sicc_online(d: dict[str, Any]) -> bool | None:
